@@ -7,9 +7,9 @@ spec:
   version: 1.0.0
   requires: ">=2.25.0"
   author:
-    name: NanNan
+    name: 楠南NanNan
     website: https://github.com/AloneNanNan
-  logo: https://cdn.jsdelivr.net/gh/AloneNanNan/oneimg-halo-plugin@main/logo.png
+  logo: logo.png
   homepage: https://github.com/AloneNanNan/oneimg-halo-plugin#readme
   repo: https://github.com/AloneNanNan/oneimg-halo-plugin
   issues: https://github.com/AloneNanNan/oneimg-halo-plugin/issues
