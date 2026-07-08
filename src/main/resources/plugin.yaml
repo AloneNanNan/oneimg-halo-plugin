@@ -1,0 +1,22 @@
+apiVersion: plugin.halo.run/v1alpha1
+kind: Plugin
+metadata:
+  name: oneimg
+spec:
+  enabled: true
+  version: 1.0.0
+  requires: ">=2.25.0"
+  author:
+    name: NanNan
+    website: https://github.com/AloneNanNan
+  logo: https://cdn.jsdelivr.net/gh/AloneNanNan/oneimg-halo-plugin@main/logo.png
+  homepage: https://github.com/AloneNanNan/oneimg-halo-plugin#readme
+  repo: https://github.com/AloneNanNan/oneimg-halo-plugin
+  issues: https://github.com/AloneNanNan/oneimg-halo-plugin/issues
+  displayName: "初春图床"
+  description: "集成初春图床（oneimg）作为 Halo 附件存储后端，支持将图片上传到自部署的初春图床服务"
+  license:
+    - name: "GPL-3.0"
+      url: "https://github.com/AloneNanNan/oneimg-halo-plugin/blob/main/LICENSE"
+  configMapName: oneimg-configmap
+  settingName: oneimg-sync-v2

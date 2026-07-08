@@ -1,0 +1,35 @@
+apiVersion: storage.halo.run/v1alpha1
+kind: PolicyTemplate
+metadata:
+  name: oneimg
+spec:
+  displayName: 初春图床
+  settingName: oneimg-policy-setting
+---
+apiVersion: v1alpha1
+kind: Setting
+metadata:
+  name: oneimg-policy-setting
+spec:
+  forms:
+    - group: default
+      formSchema:
+        - $formkit: text
+          name: apiUrl
+          label: API 地址
+          help: 初春图床的部署地址，例如 https://img.example.com（务必使用 HTTPS，否则 Token 将明文传输）
+          validation: required
+        - $formkit: password
+          name: token
+          label: API Token
+          help: 在初春图床后台「系统设置 → API Token」中生成并启用 API 功能
+          validation: required
+        - $formkit: text
+          name: bucketId
+          label: 存储桶 ID
+          help: 初春图床中目标存储桶的 ID，默认为 1
+          validation: required
+        - $formkit: text
+          name: tagId
+          label: 标签 ID（可选）
+          help: 上传图片时自动添加的标签 ID，留空则不添加标签

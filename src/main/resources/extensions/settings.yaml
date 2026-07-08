@@ -1,0 +1,6 @@
+apiVersion: v1alpha1
+kind: Setting
+metadata:
+  name: oneimg-sync-v2
+spec:
+  forms: []
