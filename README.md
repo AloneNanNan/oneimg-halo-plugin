@@ -1,6 +1,6 @@
 # 初春图床 Halo 插件
 
-将[初春图床（oneimg）](https://github.com/onexru/oneimg)集成到 Halo 2.x，支持附件上传、删除及一键同步。
+将[初春图床（oneimg）](https://github.com/onexru/oneimg)集成到 Halo 2.x，支持附件上传与一键同步。
 > 本插件使用 DeepSeek v4 Pro 辅助开发。
 
 ## 关于初春图床
