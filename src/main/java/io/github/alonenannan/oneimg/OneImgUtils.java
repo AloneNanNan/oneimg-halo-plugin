@@ -1,4 +1,4 @@
-package run.halo.oneimg;
+package io.github.alonenannan.oneimg;
 
 import java.net.InetAddress;
 import java.net.URI;

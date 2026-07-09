@@ -1,23 +1,19 @@
-package run.halo.oneimg;
+package io.github.alonenannan.oneimg;
 
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import static run.halo.oneimg.OneImgUtils.validateApiUrl;
+import static io.github.alonenannan.oneimg.OneImgUtils.validateApiUrl;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.pf4j.Extension;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.buffer.DataBufferUtils;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.MultipartBodyBuilder;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.reactive.function.BodyInserters;
+import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.attachment.Attachment;
 import run.halo.app.core.extension.attachment.Policy;
@@ -30,7 +26,7 @@ import run.halo.app.extension.ConfigMap;
 public class OneImgAttachmentHandler implements AttachmentHandler {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final RestTemplate RT = new RestTemplate();
+    private static final WebClient webClient = WebClient.builder().build();
 
     static {
         MAPPER.getFactory().setStreamReadConstraints(
@@ -39,10 +35,6 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
                 .maxNestingDepth(1000)
                 .maxNumberLength(2000)
                 .build());
-        var factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(30_000);
-        factory.setReadTimeout(60_000);
-        RT.setRequestFactory(factory);
     }
 
     public boolean shouldHandle(Policy policy) {
@@ -75,15 +67,12 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
 
                 log.info("[oneimg] fileBytes length: {}", bytes.length);
 
-                try {
-                    var result = doUpload(bytes, filename, configMap);
-                    var attachment = toAttachment(result, filename, (long) bytes.length);
-                    log.info("[oneimg] upload SUCCESS: permalink={}", result.getUrl());
-                    return Mono.just(attachment);
-                } catch (Exception e) {
-                    log.error("[oneimg] upload FAILED", e);
-                    return Mono.error(e);
-                }
+                return doUpload(bytes, filename, configMap)
+                    .map(result -> {
+                        var attachment = toAttachment(result, filename, (long) bytes.length);
+                        log.info("[oneimg] upload SUCCESS: permalink={}", result.getUrl());
+                        return attachment;
+                    });
             })
             .doOnError(e -> log.error("[oneimg] upload pipeline error", e));
     }
@@ -97,28 +86,16 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
             ? context.attachment().getStatus().getPermalink()
             : null;
         log.info("[oneimg] delete called: permalink={}", permalink);
-
-        String id = extractId(permalink);
-        if (id != null) {
-            try {
-                doDelete(id, context.configMap());
-            } catch (Exception e) {
-                log.warn("[oneimg] delete failed: {}", e.getMessage());
-            }
-        }
+        // 不同步删除图床图片，仅返回 Halo 侧记录让它自行删除
         return Mono.just(context.attachment());
     }
 
     // ─── upload logic ────────────────────────────────────────────────
 
-    private UploadResult doUpload(byte[] fileBytes, String filename, ConfigMap cm) {
+    private Mono<UploadResult> doUpload(byte[] fileBytes, String filename, ConfigMap cm) {
         var cfg = readConfig(cm);
         log.info("[oneimg] config: apiUrl={}, bucketId={}, hasToken={}",
             cfg.apiUrl, cfg.bucketId, cfg.token != null && !cfg.token.isEmpty());
-
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.MULTIPART_FORM_DATA);
-        headers.set("Authorization", "oneimg_token=" + cfg.token);
 
         MultipartBodyBuilder bodyBuilder = new MultipartBodyBuilder();
         bodyBuilder.part("images[]", new ByteArrayResource(fileBytes) {
@@ -129,16 +106,21 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
         String uploadUrl = cfg.apiUrl + "/api/upload/images";
         log.info("[oneimg] POST {}", uploadUrl);
 
-        ResponseEntity<String> resp = RT.postForEntity(uploadUrl, new HttpEntity<>(bodyBuilder.build(), headers), String.class);
-        String responseBody = resp.getBody();
-        log.info("[oneimg] response status={}, bodyLength={}", resp.getStatusCode(),
-            responseBody != null ? responseBody.length() : 0);
-
-        if (responseBody == null) {
-            throw new RuntimeException("初春图床返回空响应，HTTP " + resp.getStatusCode());
-        }
-
-        return parseResponse(responseBody, cfg.apiUrl);
+        return webClient.post()
+            .uri(uploadUrl)
+            .header("Authorization", "oneimg_token=" + cfg.token)
+            .contentType(MediaType.MULTIPART_FORM_DATA)
+            .body(BodyInserters.fromMultipartData(bodyBuilder.build()))
+            .retrieve()
+            .bodyToMono(String.class)
+            .map(responseBody -> {
+                log.info("[oneimg] response bodyLength={}",
+                    responseBody != null ? responseBody.length() : 0);
+                if (responseBody == null) {
+                    throw new RuntimeException("初春图床返回空响应");
+                }
+                return parseResponse(responseBody, cfg.apiUrl);
+            });
     }
 
     private UploadResult parseResponse(String json, String apiBaseUrl) {
@@ -182,19 +164,6 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
             throw new RuntimeException("解析响应失败: " + e.getMessage(), e);
         }
     }
-
-    // ─── delete ──────────────────────────────────────────────────────
-
-    private void doDelete(String imageId, ConfigMap cm) {
-        var cfg = readConfig(cm);
-        HttpHeaders headers = new HttpHeaders();
-        headers.set("Authorization", "oneimg_token=" + cfg.token);
-        RT.exchange(cfg.apiUrl + "/api/images/" + imageId,
-            HttpMethod.DELETE,
-            new HttpEntity<>(headers), String.class);
-    }
-
-
 
     // ─── helpers ─────────────────────────────────────────────────────
 
@@ -245,18 +214,6 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
 
     private static String nodeText(JsonNode node, String key) {
         return nodeText(node, key, null);
-    }
-
-    private String extractId(String permalink) {
-        if (permalink == null) return null;
-        try {
-            String[] parts = permalink.split("/");
-            String last = parts[parts.length - 1];
-            int dot = last.lastIndexOf('.');
-            return dot > 0 ? last.substring(0, dot) : last;
-        } catch (Exception e) {
-            return null;
-        }
     }
 
     // ─── inner types ─────────────────────────────────────────────────

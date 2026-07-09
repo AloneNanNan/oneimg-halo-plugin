@@ -1,9 +1,9 @@
-package run.halo.oneimg;
+package io.github.alonenannan.oneimg;
 
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import static run.halo.oneimg.OneImgUtils.validateApiUrl;
+import static io.github.alonenannan.oneimg.OneImgUtils.validateApiUrl;
 
 import java.net.URI;
 import java.net.http.HttpClient;

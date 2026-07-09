@@ -4,8 +4,8 @@ plugins {
     id "run.halo.plugin.devtools" version "0.6.2"
 }
 
-group = 'run.halo.oneimg'
-version = '1.0.1'
+group = 'io.github.alonenannan.oneimg'
+version = '1.0.2'
 
 repositories {
     maven {

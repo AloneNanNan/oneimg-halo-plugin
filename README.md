@@ -82,7 +82,7 @@ cp dist/main.js dist/style.css ../src/main/resources/console/
 │   │   ├── index.ts             # 插件入口，注册扩展点
 │   │   └── SyncView.vue         # 同步 UI 组件
 │   └── vite.config.ts           # IIFE 构建配置
-├── src/main/java/run/halo/oneimg/
+├── src/main/java/io/github/alonenannan/oneimg/
 │   ├── OneImgPlugin.java        # 插件生命周期
 │   ├── OneImgAttachmentHandler.java  # 上传/删除附件
 │   └── OneImgSyncEndpoint.java  # 同步 REST API
@@ -97,7 +97,7 @@ cp dist/main.js dist/style.css ../src/main/resources/console/
 ### 技术架构
 
 - 基于 Halo Plugin Framework，实现 `AttachmentHandler` 扩展点
-- 上传/删除使用 Spring `RestTemplate` 调用初春图床 API
+- 上传使用 Spring `WebClient` 调用初春图床 API（响应式非阻塞）
 - 同步使用 `java.net.http.HttpClient`，异步执行 + 前端轮询实时日志
 - 前端 Vue 3 + Vite，通过 `plugin:self:tabs:create` 扩展点注册标签页
 
