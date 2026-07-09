@@ -1,17 +1,9 @@
 package run.halo.oneimg;
 
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.io.IOException;
-import java.net.HttpURLConnection;
-import java.security.KeyManagementException;
-import java.security.NoSuchAlgorithmException;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
-import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
+import static run.halo.oneimg.OneImgUtils.validateApiUrl;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.pf4j.Extension;
@@ -38,7 +30,20 @@ import run.halo.app.extension.ConfigMap;
 public class OneImgAttachmentHandler implements AttachmentHandler {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final RestTemplate TRUST_ALL_RT = createTrustAllRestTemplate();
+    private static final RestTemplate RT = new RestTemplate();
+
+    static {
+        MAPPER.getFactory().setStreamReadConstraints(
+            StreamReadConstraints.builder()
+                .maxStringLength(5_000_000)
+                .maxNestingDepth(1000)
+                .maxNumberLength(2000)
+                .build());
+        var factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(30_000);
+        factory.setReadTimeout(60_000);
+        RT.setRequestFactory(factory);
+    }
 
     public boolean shouldHandle(Policy policy) {
         if (policy == null || policy.getSpec() == null) {
@@ -124,7 +129,7 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
         String uploadUrl = cfg.apiUrl + "/api/upload/images";
         log.info("[oneimg] POST {}", uploadUrl);
 
-        ResponseEntity<String> resp = TRUST_ALL_RT.postForEntity(uploadUrl, new HttpEntity<>(bodyBuilder.build(), headers), String.class);
+        ResponseEntity<String> resp = RT.postForEntity(uploadUrl, new HttpEntity<>(bodyBuilder.build(), headers), String.class);
         String responseBody = resp.getBody();
         log.info("[oneimg] response status={}, bodyLength={}", resp.getStatusCode(),
             responseBody != null ? responseBody.length() : 0);
@@ -147,12 +152,16 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
 
             JsonNode data = root.get("data");
             if (data == null || !data.has("files")) {
-                throw new RuntimeException("初春图床响应缺少 data.files: " + json);
+                log.error("初春图床响应缺少 data.files, 响应前500字符: {}",
+                    json.length() > 500 ? json.substring(0, 500) + "..." : json);
+                throw new RuntimeException("初春图床响应缺少 data.files 字段");
             }
 
             JsonNode file = data.get("files").get(0);
             if (!file.has("url")) {
-                throw new RuntimeException("初春图床响应缺少 files[0].url: " + json);
+                log.error("初春图床响应缺少 files[0].url, 响应前500字符: {}",
+                    json.length() > 500 ? json.substring(0, 500) + "..." : json);
+                throw new RuntimeException("初春图床响应缺少 files[0].url 字段");
             }
 
             String url = file.get("url").asText();
@@ -180,42 +189,12 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
         var cfg = readConfig(cm);
         HttpHeaders headers = new HttpHeaders();
         headers.set("Authorization", "oneimg_token=" + cfg.token);
-        TRUST_ALL_RT.exchange(cfg.apiUrl + "/api/images/" + imageId,
+        RT.exchange(cfg.apiUrl + "/api/images/" + imageId,
             HttpMethod.DELETE,
             new HttpEntity<>(headers), String.class);
     }
 
-    /**
-     * 创建信任所有证书的 RestTemplate —— 仅本实例，不影响全局 JVM SSL 配置。
-     * 用于自部署初春图床使用自签名证书的场景。
-     */
-    private static RestTemplate createTrustAllRestTemplate() {
-        try {
-            TrustManager[] trustAll = new TrustManager[]{new X509TrustManager() {
-                public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-                public void checkClientTrusted(X509Certificate[] c, String a) {}
-                public void checkServerTrusted(X509Certificate[] c, String a) {}
-            }};
-            SSLContext ctx = SSLContext.getInstance("TLS");
-            ctx.init(null, trustAll, new SecureRandom());
 
-            var factory = new SimpleClientHttpRequestFactory() {
-                @Override
-                protected void prepareConnection(HttpURLConnection conn, String httpMethod) throws IOException {
-                    if (conn instanceof HttpsURLConnection httpsConn) {
-                        httpsConn.setSSLSocketFactory(ctx.getSocketFactory());
-                        httpsConn.setHostnameVerifier((h, s) -> true);
-                    }
-                    super.prepareConnection(conn, httpMethod);
-                }
-            };
-            factory.setConnectTimeout(30_000);
-            factory.setReadTimeout(60_000);
-            return new RestTemplate(factory);
-        } catch (NoSuchAlgorithmException | KeyManagementException e) {
-            throw new RuntimeException("Failed to create trust-all RestTemplate", e);
-        }
-    }
 
     // ─── helpers ─────────────────────────────────────────────────────
 
@@ -251,6 +230,7 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
             if (apiUrl == null || apiUrl.isBlank()) throw new RuntimeException("未配置 API 地址");
             if (token == null || token.isBlank()) throw new RuntimeException("未配置 API Token");
             apiUrl = apiUrl.endsWith("/") ? apiUrl.substring(0, apiUrl.length() - 1) : apiUrl;
+            apiUrl = validateApiUrl(apiUrl);
             return new OneImgCfg(apiUrl, token, bucketId);
         } catch (RuntimeException e) {
             throw e;

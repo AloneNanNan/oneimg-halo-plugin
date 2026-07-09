@@ -12,7 +12,7 @@
 - **附件上传** — Halo 中上传的图片自动存储到初春图床
 - **附件删除** — Halo 中删除附件不联动图床，仅删除 Halo 侧记录
 - **一键同步** — 将初春图床中已有图片批量导入 Halo 附件库，实时显示日志，自动跳过已存在图片
-- **自签名证书支持** — 适配自部署环境的 HTTPS 自签名证书
+
 ![截图](/screenshot/1.png)
 
 ## TODO
@@ -100,7 +100,7 @@ cp dist/main.js dist/style.css ../src/main/resources/console/
 - 上传/删除使用 Spring `RestTemplate` 调用初春图床 API
 - 同步使用 `java.net.http.HttpClient`，异步执行 + 前端轮询实时日志
 - 前端 Vue 3 + Vite，通过 `plugin:self:tabs:create` 扩展点注册标签页
-- SSL 信任所有证书仅作用于插件自身的 HTTP 客户端实例，不污染全局 JVM 配置
+
 
 ## 许可证
 

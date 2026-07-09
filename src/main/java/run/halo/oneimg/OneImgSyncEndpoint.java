@@ -1,15 +1,14 @@
 package run.halo.oneimg;
 
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import static run.halo.oneimg.OneImgUtils.validateApiUrl;
+
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.security.KeyManagementException;
-import java.security.NoSuchAlgorithmException;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -19,9 +18,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
@@ -45,7 +41,19 @@ public class OneImgSyncEndpoint {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final long SESSION_TTL_MINUTES = 30;
-    private static final HttpClient TRUST_ALL_HTTP = createTrustAllHttpClient();
+    private static final int MAX_SESSIONS = 10;
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(30))
+        .build();
+
+    static {
+        MAPPER.getFactory().setStreamReadConstraints(
+            StreamReadConstraints.builder()
+                .maxStringLength(5_000_000)
+                .maxNestingDepth(1000)
+                .maxNumberLength(2000)
+                .build());
+    }
     private final ReactiveExtensionClient client;
 
     /** 内存中的同步会话，sessionId -> SyncStatus */
@@ -60,27 +68,7 @@ public class OneImgSyncEndpoint {
         volatile long lastAccess = System.currentTimeMillis();
     }
 
-    /**
-     * 创建信任所有证书的 HttpClient —— 仅限本实例，不影响全局 JVM SSL 配置。
-     * 用于自部署初春图床使用自签名证书的场景。
-     */
-    private static HttpClient createTrustAllHttpClient() {
-        try {
-            var tm = new TrustManager[]{new X509TrustManager() {
-                public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-                public void checkClientTrusted(X509Certificate[] c, String a) {}
-                public void checkServerTrusted(X509Certificate[] c, String a) {}
-            }};
-            var sslCtx = SSLContext.getInstance("TLS");
-            sslCtx.init(null, tm, new SecureRandom());
-            return HttpClient.newBuilder()
-                .sslContext(sslCtx)
-                .connectTimeout(Duration.ofSeconds(30))
-                .build();
-        } catch (NoSuchAlgorithmException | KeyManagementException e) {
-            throw new RuntimeException("Failed to create trust-all HttpClient", e);
-        }
-    }
+
 
     // ─── 路由注册 ────────────────────────────────────────────────────
 
@@ -117,14 +105,21 @@ public class OneImgSyncEndpoint {
                     try {
                         cfg = MAPPER.readTree(raw);
                     } catch (Exception ex) {
+                        log.warn("配置解析失败", ex);
                         return Mono.just(Map.<String, Object>of(
-                            "sessionId", "", "error", "配置解析失败: " + ex.getMessage()));
+                            "sessionId", "", "error", "配置解析失败，请检查存储策略格式是否正确"));
                     }
                     String apiUrl = cfg.has("apiUrl") ? cfg.get("apiUrl").asText() : "";
                     String token = cfg.has("token") ? cfg.get("token").asText() : "";
                     if (apiUrl.isEmpty() || token.isEmpty()) {
                         return Mono.just(Map.<String, Object>of(
                             "sessionId", "", "error", "API 地址或 Token 为空"));
+                    }
+                    try {
+                        validateApiUrl(apiUrl);
+                    } catch (RuntimeException e) {
+                        return Mono.just(Map.<String, Object>of(
+                            "sessionId", "", "error", e.getMessage()));
                     }
 
                     String sessionId = UUID.randomUUID().toString().replace("-", "");
@@ -173,7 +168,7 @@ public class OneImgSyncEndpoint {
 
             int synced = 0, skipped = 0, failed = 0;
 
-            var http = TRUST_ALL_HTTP;
+            var http = HTTP;
             try {
 
                 for (int page = 1; ; page++) {
@@ -325,5 +320,12 @@ public class OneImgSyncEndpoint {
         long cutoff = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(SESSION_TTL_MINUTES);
         syncSessions.entrySet().removeIf(entry ->
             entry.getValue().lastAccess < cutoff);
+        // 上限保护，防止无限积累
+        if (syncSessions.size() > MAX_SESSIONS) {
+            syncSessions.entrySet().stream()
+                .min((a, b) -> Long.compare(a.getValue().lastAccess, b.getValue().lastAccess))
+                .ifPresent(oldest -> syncSessions.remove(oldest.getKey()));
+        }
     }
+
 }
