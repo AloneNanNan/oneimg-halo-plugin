@@ -85,7 +85,8 @@ cp dist/main.js dist/style.css ../src/main/resources/console/
 ├── src/main/java/io/github/alonenannan/oneimg/
 │   ├── OneImgPlugin.java        # 插件生命周期
 │   ├── OneImgAttachmentHandler.java  # 上传/删除附件
-│   └── OneImgSyncEndpoint.java  # 同步 REST API
+│   ├── OneImgSyncEndpoint.java  # 同步 REST API
+│   └── OneImgUtils.java         # 配置校验等工具方法
 └── src/main/resources/
     ├── plugin.yaml              # 插件元数据
     ├── console/                 # 前端构建产物
@@ -98,7 +99,7 @@ cp dist/main.js dist/style.css ../src/main/resources/console/
 
 - 基于 Halo Plugin Framework，实现 `AttachmentHandler` 扩展点
 - 上传使用 Spring `WebClient` 调用初春图床 API（响应式非阻塞）
-- 同步使用 `java.net.http.HttpClient`，异步执行 + 前端轮询实时日志
+- 同步使用 `java.net.http.HttpClient`，异步执行 + 前端轮询实时日志，完成后自动反向清理失效附件；API 基于 Spring Security 做登录鉴权
 - 前端 Vue 3 + Vite，通过 `plugin:self:tabs:create` 扩展点注册标签页
 
 
