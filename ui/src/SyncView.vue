@@ -10,8 +10,8 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg>
         </span>
         <div>
-          <div class="sync__card-title">一键同步</div>
-          <div class="sync__card-desc">将初春图床中的图片同步至 Halo 附件库，已存在的自动跳过</div>
+          <div class="sync__card-title">一键同步清理</div>
+          <div class="sync__card-desc">将初春图床图片同步至 Halo 附件库，已存在的自动跳过，失效附件自动删除</div>
         </div>
       </div>
       <button
@@ -52,19 +52,28 @@ import { ref, computed, nextTick, onUnmounted } from 'vue';
 
 const syncing = ref(false);
 const done = ref(false);
+const failed = ref(false);
 const logs = ref('');
 const errorMsg = ref('');
 const logEl = ref<HTMLElement>();
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
+const FAIL_KEYWORDS = ['HTTP 40', 'HTTP 50', '请求失败', '内部错误', '同步终止', '业务错误', 'JSON 解析失败', '获取现有附件失败'];
+
+function isFailed(log: string): boolean {
+  return FAIL_KEYWORDS.some(kw => log.includes(kw));
+}
+
 const statusText = computed(() => {
   if (syncing.value) return '运行中';
+  if (failed.value) return '失败';
   if (done.value) return '已完成';
   return '待执行';
 });
 
 const statusClass = computed(() => {
   if (syncing.value) return 'sync__log-badge--running';
+  if (failed.value) return 'sync__log-badge--failed';
   if (done.value) return 'sync__log-badge--done';
   return 'sync__log-badge--idle';
 });
@@ -72,6 +81,7 @@ const statusClass = computed(() => {
 async function startSync() {
   syncing.value = true;
   done.value = false;
+  failed.value = false;
   logs.value = '';
   errorMsg.value = '';
 
@@ -80,13 +90,20 @@ async function startSync() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     });
-    if (!resp.ok) throw new Error(`请求失败 (HTTP ${resp.status})`);
+    if (!resp.ok) {
+      logs.value = `请求失败 (HTTP ${resp.status})`;
+      syncing.value = false;
+      done.value = true;
+      failed.value = true;
+      return;
+    }
     const data = await resp.json();
     const sessionId = data.sessionId;
     if (!sessionId) {
       logs.value = '无法获取同步会话 ID，请检查存储策略配置是否正确。';
       syncing.value = false;
       done.value = true;
+      failed.value = true;
       return;
     }
 
@@ -100,7 +117,12 @@ async function startSync() {
         logs.value = (logData.log as string) || '';
         await nextTick();
         if (logEl.value) logEl.value.scrollTop = logEl.value.scrollHeight;
-        if (logData.done) { cleanup(); syncing.value = false; done.value = true; }
+        if (logData.done) {
+          cleanup();
+          syncing.value = false;
+          done.value = true;
+          failed.value = isFailed(logs.value);
+        }
       } catch (e) {
         if (!done.value) logs.value += `\n[网络错误] ${e instanceof Error ? e.message : String(e)}`;
       }
@@ -109,6 +131,7 @@ async function startSync() {
     errorMsg.value = `同步启动失败: ${e instanceof Error ? e.message : String(e)}`;
     syncing.value = false;
     done.value = true;
+    failed.value = true;
   }
 }
 
@@ -117,7 +140,32 @@ onUnmounted(cleanup);
 </script>
 
 <style scoped>
+/* ── 设计令牌（与 Halo Tailwind 调色板一致）── */
 .sync {
+  --oneimg-bg-card: #f8fafc;
+  --oneimg-bg-blue: #eff6ff;
+  --oneimg-bg-error: #fef2f2;
+  --oneimg-bg-done: #f0fdf4;
+  --oneimg-bg-idle: #f1f5f9;
+  --oneimg-bg-hover: #f3f4f6;
+  --oneimg-bg-white: #fff;
+
+  --oneimg-text-primary: #1e293b;
+  --oneimg-text-secondary: #475569;
+  --oneimg-text-muted: #94a3b8;
+  --oneimg-text-log: #334155;
+  --oneimg-text-idle: #64748b;
+
+  --oneimg-accent: #3b82f6;
+  --oneimg-accent-border: #93c5fd;
+  --oneimg-text-green: #16a34a;
+  --oneimg-text-red: #dc2626;
+
+  --oneimg-border: #d1d5db;
+  --oneimg-border-hover: #9ca3af;
+  --oneimg-border-light: #e2e8f0;
+  --oneimg-border-error: #fecaca;
+
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -129,8 +177,8 @@ onUnmounted(cleanup);
   align-items: center;
   gap: 8px;
   padding: 10px 14px;
-  background: #eff6ff;
-  color: #3b82f6;
+  background: var(--oneimg-bg-blue);
+  color: var(--oneimg-accent);
   font-size: 13px;
   line-height: 1.5;
 }
@@ -147,7 +195,7 @@ onUnmounted(cleanup);
   justify-content: space-between;
   gap: 16px;
   padding: 16px 20px;
-  background: #f8fafc;
+  background: var(--oneimg-bg-card);
 }
 
 .sync__card-header {
@@ -164,21 +212,21 @@ onUnmounted(cleanup);
   width: 36px;
   height: 36px;
   border-radius: 8px;
-  background: #eff6ff;
-  color: #3b82f6;
+  background: var(--oneimg-bg-blue);
+  color: var(--oneimg-accent);
   flex-shrink: 0;
 }
 
 .sync__card-title {
   font-size: 14px;
   font-weight: 600;
-  color: #1e293b;
+  color: var(--oneimg-text-primary);
   margin-bottom: 2px;
 }
 
 .sync__card-desc {
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--oneimg-text-muted);
   line-height: 1.5;
 }
 
@@ -188,10 +236,10 @@ onUnmounted(cleanup);
   align-items: center;
   gap: 7px;
   padding: 8px 20px;
-  border: 1px solid #d1d5db;
+  border: 1px solid var(--oneimg-border);
   border-radius: 8px;
-  background: #fff;
-  color: #374151;
+  background: var(--oneimg-bg-white);
+  color: var(--oneimg-text-secondary);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -201,8 +249,8 @@ onUnmounted(cleanup);
 }
 
 .sync__btn:hover:not(:disabled) {
-  background: #f3f4f6;
-  border-color: #9ca3af;
+  background: var(--oneimg-bg-hover);
+  border-color: var(--oneimg-border-hover);
 }
 
 .sync__btn:disabled {
@@ -211,9 +259,9 @@ onUnmounted(cleanup);
 }
 
 .sync__btn--loading {
-  background: #eff6ff;
-  border-color: #93c5fd;
-  color: #3b82f6;
+  background: var(--oneimg-bg-blue);
+  border-color: var(--oneimg-accent-border);
+  color: var(--oneimg-accent);
 }
 
 .sync__btn-spinner {
@@ -232,9 +280,9 @@ onUnmounted(cleanup);
   align-items: center;
   gap: 8px;
   padding: 10px 14px;
-  background: #fef2f2;
-  border: 1px solid #fecaca;
-  color: #dc2626;
+  background: var(--oneimg-bg-error);
+  border: 1px solid var(--oneimg-border-error);
+  color: var(--oneimg-text-red);
   font-size: 13px;
   line-height: 1.5;
 }
@@ -252,7 +300,7 @@ onUnmounted(cleanup);
   border: none;
   border-radius: 4px;
   background: none;
-  color: #dc2626;
+  color: var(--oneimg-text-red);
   cursor: pointer;
   opacity: 0.5;
   transition: opacity 0.15s;
@@ -273,14 +321,14 @@ onUnmounted(cleanup);
   align-items: center;
   justify-content: space-between;
   padding: 10px 16px;
-  background: #f8fafc;
-  border-bottom: 1px solid #e2e8f0;
+  background: var(--oneimg-bg-card);
+  border-bottom: 1px solid var(--oneimg-border-light);
 }
 
 .sync__log-label {
   font-size: 13px;
   font-weight: 500;
-  color: #475569;
+  color: var(--oneimg-text-secondary);
 }
 
 .sync__log-badge {
@@ -291,18 +339,23 @@ onUnmounted(cleanup);
 }
 
 .sync__log-badge--idle {
-  background: #f1f5f9;
-  color: #64748b;
+  background: var(--oneimg-bg-idle);
+  color: var(--oneimg-text-idle);
 }
 
 .sync__log-badge--running {
-  background: #eff6ff;
-  color: #3b82f6;
+  background: var(--oneimg-bg-blue);
+  color: var(--oneimg-accent);
 }
 
 .sync__log-badge--done {
-  background: #f0fdf4;
-  color: #16a34a;
+  background: var(--oneimg-bg-done);
+  color: var(--oneimg-text-green);
+}
+
+.sync__log-badge--failed {
+  background: var(--oneimg-bg-error);
+  color: var(--oneimg-text-red);
 }
 
 .sync__log-body {
@@ -315,8 +368,8 @@ onUnmounted(cleanup);
   overflow-y: auto;
   white-space: pre-wrap;
   word-break: break-all;
-  color: #334155;
-  background: #fff;
+  color: var(--oneimg-text-log);
+  background: var(--oneimg-bg-white);
   min-height: 200px;
   scroll-behavior: smooth;
 }

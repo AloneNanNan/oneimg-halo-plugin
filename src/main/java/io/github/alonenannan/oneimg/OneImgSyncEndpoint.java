@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -22,10 +23,13 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.RouterFunction;
 import org.springframework.web.reactive.function.server.RouterFunctions;
 import org.springframework.web.reactive.function.server.ServerResponse;
+import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import run.halo.app.core.extension.attachment.Attachment;
@@ -75,16 +79,28 @@ public class OneImgSyncEndpoint {
     @Bean
     RouterFunction<ServerResponse> syncRouter() {
         return RouterFunctions.route()
-            // 启动同步 → 返回 sessionId
+            // 启动同步 → 返回 sessionId （需登录鉴权）
             .POST("/apis/oneimg.halo.run/v1alpha1/sync/start",
-                request -> startSync()
-                    .flatMap(result -> ServerResponse.ok().bodyValue(result)))
-            // 轮询日志 → sessionId 作为 query 参数
+                request -> ReactiveSecurityContextHolder.getContext()
+                    .switchIfEmpty(Mono.error(
+                        new ResponseStatusException(HttpStatus.UNAUTHORIZED, "需要登录")))
+                    .flatMap(ctx -> startSync()
+                        .flatMap(result -> ServerResponse.ok().bodyValue(result)))
+                    .onErrorResume(ResponseStatusException.class,
+                        e -> ServerResponse.status(e.getStatusCode())
+                            .bodyValue(Map.of("error", e.getReason()))))
+            // 轮询日志 → sessionId 作为 query 参数（需登录鉴权）
             .GET("/apis/oneimg.halo.run/v1alpha1/sync/logs",
-                request -> {
-                    String sid = request.queryParam("sessionId").orElse("");
-                    return ServerResponse.ok().bodyValue(getLogs(sid));
-                })
+                request -> ReactiveSecurityContextHolder.getContext()
+                    .switchIfEmpty(Mono.error(
+                        new ResponseStatusException(HttpStatus.UNAUTHORIZED, "需要登录")))
+                    .flatMap(ctx -> {
+                        String sid = request.queryParam("sessionId").orElse("");
+                        return ServerResponse.ok().bodyValue(getLogs(sid));
+                    })
+                    .onErrorResume(ResponseStatusException.class,
+                        e -> ServerResponse.status(e.getStatusCode())
+                            .bodyValue(Map.of("error", e.getReason()))))
             .build();
     }
 
@@ -167,6 +183,10 @@ public class OneImgSyncEndpoint {
             if (existing == null) existing = new HashSet<>();
 
             int synced = 0, skipped = 0, failed = 0;
+            boolean forwardSyncCompleted = false;
+            String syncError = null;
+            // 收集图床中所有图片 URL，用于反向清理
+            Set<String> imageBedUrls = new HashSet<>();
 
             var http = HTTP;
             try {
@@ -187,12 +207,12 @@ public class OneImgSyncEndpoint {
                             .build();
                         resp = http.send(req, HttpResponse.BodyHandlers.ofString());
                     } catch (Exception e) {
-                        append(status, logBuf, dtf, "第" + page + "页请求失败: " + e.getMessage());
+                        syncError = "请求失败: " + e.getMessage();
                         break;
                     }
 
                     if (resp.statusCode() != 200) {
-                        append(status, logBuf, dtf, "第" + page + "页 HTTP " + resp.statusCode());
+                        syncError = "HTTP " + resp.statusCode();
                         break;
                     }
 
@@ -200,18 +220,21 @@ public class OneImgSyncEndpoint {
                     try {
                         root = MAPPER.readTree(resp.body());
                     } catch (Exception e) {
-                        append(status, logBuf, dtf, "第" + page + "页 JSON 解析失败: " + e.getMessage());
+                        syncError = "JSON 解析失败: " + e.getMessage();
                         break;
                     }
 
                     if (root.get("code").asInt() != 200) {
                         String msg = root.has("message") ? root.get("message").asText() : "未知错误";
-                        append(status, logBuf, dtf, "第" + page + "页 业务错误: " + msg);
+                        syncError = msg;
                         break;
                     }
 
                     var imgs = root.at("/data/images");
-                    if (!imgs.isArray() || imgs.size() == 0) break;
+                    if (!imgs.isArray() || imgs.size() == 0) {
+                        forwardSyncCompleted = true;
+                        break;
+                    }
 
                     for (JsonNode img : imgs) {
                         if (status.done) break;
@@ -220,6 +243,9 @@ public class OneImgSyncEndpoint {
                         if (!url.startsWith("http")) {
                             url = base + (url.startsWith("/") ? url : "/" + url);
                         }
+                        // 收集图床 URL 供反向清理使用
+                        imageBedUrls.add(url);
+
                         String name = img.has("filename")
                             ? img.get("filename").asText() : url;
 
@@ -255,14 +281,76 @@ public class OneImgSyncEndpoint {
                         }
                     }
 
-                    if (imgs.size() < 50) break;
+                    if (imgs.size() < 50) {
+                        forwardSyncCompleted = true;
+                        break;
+                    }
                 }
             } catch (Exception e) {
-                append(status, logBuf, dtf, "同步异常: " + e.getMessage());
+                syncError = "同步异常: " + e.getMessage();
             }
 
-            String summary = "成功 " + synced + " 张，跳过 " + skipped + " 张，失败 " + failed + " 张";
-            append(status, logBuf, dtf, "完成 — " + summary);
+            // ─── 有错误时直接输出失败 ──────────────────────────────────
+            if (syncError != null) {
+                append(status, logBuf, dtf, "失败 — " + syncError);
+                status.done = true;
+                status.lastAccess = System.currentTimeMillis();
+                return null;
+            }
+
+            String fwdSummary = "成功 " + synced + " 张，跳过 " + skipped + " 张，失败 " + failed + " 张";
+            append(status, logBuf, dtf, "正向同步完成 — " + fwdSummary);
+
+            // ─── 反向清理：删除 Halo 中图床已不存在的附件 ────────────────
+            int cleaned = 0;
+            if (forwardSyncCompleted && !status.done) {
+                append(status, logBuf, dtf, "开始反向清理：检查失效附件");
+                try {
+                    List<Attachment> oneimgAttachments = client
+                        .listAll(Attachment.class, new ListOptions(), Sort.unsorted())
+                        .filter(a -> a.getSpec() != null
+                            && policyName.equals(a.getSpec().getPolicyName()))
+                        .collectList()
+                        .block();
+                    if (oneimgAttachments != null) {
+                        for (Attachment att : oneimgAttachments) {
+                            if (status.done) break;
+                            String permalink = att.getStatus() != null
+                                ? att.getStatus().getPermalink() : null;
+                            if (permalink == null || permalink.isEmpty()) continue;
+                            if (imageBedUrls.contains(permalink)) continue;
+
+                            String attName = att.getMetadata() != null
+                                ? att.getMetadata().getName() : null;
+                            String displayName = att.getSpec() != null
+                                ? att.getSpec().getDisplayName() : null;
+                            try {
+                                if (attName != null) {
+                                    Attachment toDelete = client.fetch(Attachment.class, attName).block();
+                                    if (toDelete != null) {
+                                        client.delete(toDelete).block();
+                                    }
+                                }
+                                cleaned++;
+                                append(status, logBuf, dtf,
+                                    "清理: " + (displayName != null ? displayName : permalink));
+                            } catch (Exception e) {
+                                append(status, logBuf, dtf,
+                                    "清理失败: " + (displayName != null ? displayName : permalink)
+                                        + " — " + e.getMessage());
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    append(status, logBuf, dtf, "反向清理异常: " + e.getMessage());
+                }
+            }
+            if (!forwardSyncCompleted) {
+                append(status, logBuf, dtf, "正向同步未完整完成，跳过反向清理");
+            }
+
+            String totalSummary = fwdSummary + "，清理 " + cleaned + " 条失效附件";
+            append(status, logBuf, dtf, "完成 — " + totalSummary);
 
             status.done = true;
             status.lastAccess = System.currentTimeMillis();
@@ -297,7 +385,7 @@ public class OneImgSyncEndpoint {
         String currentLog = status.log;
         boolean isDone = status.done;
 
-        // 完成后保留 5 分钟再清理
+        // 完成，返回最终日志并移除会话
         if (isDone) {
             syncSessions.remove(sessionId);
         }

@@ -5,7 +5,7 @@ plugins {
 }
 
 group = 'io.github.alonenannan.oneimg'
-version = '1.0.2'
+version = '1.0.3'
 
 repositories {
     maven {
@@ -32,5 +32,18 @@ tasks.withType(JavaCompile).configureEach {
     options.encoding = "UTF-8"
     options.release = 21
 }
+
+task buildFrontend(type: Exec) {
+    workingDir 'ui'
+    commandLine 'npm', 'run', 'build'
+}
+
+task copyFrontend(type: Copy) {
+    dependsOn buildFrontend
+    from 'ui/dist'
+    into 'src/main/resources/console'
+}
+
+processResources.dependsOn copyFrontend
 
 halo { version = '2.25.0' }
