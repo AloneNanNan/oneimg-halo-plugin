@@ -4,6 +4,11 @@ import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import static io.github.alonenannan.oneimg.OneImgUtils.validateApiUrl;
+import java.net.URI;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.pf4j.Extension;
@@ -15,7 +20,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+import run.halo.app.core.attachment.ThumbnailSize;
 import run.halo.app.core.extension.attachment.Attachment;
+import run.halo.app.core.extension.attachment.Constant;
 import run.halo.app.core.extension.attachment.Policy;
 import run.halo.app.core.extension.attachment.endpoint.AttachmentHandler;
 import run.halo.app.extension.ConfigMap;
@@ -39,12 +46,9 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
 
     public boolean shouldHandle(Policy policy) {
         if (policy == null || policy.getSpec() == null) {
-            log.warn("shouldHandle: policy or spec is null");
             return false;
         }
-        String templateName = policy.getSpec().getTemplateName();
-        log.info("shouldHandle: templateName={}, match={}", templateName, "oneimg".equals(templateName));
-        return "oneimg".equals(templateName);
+        return "oneimg".equals(policy.getSpec().getTemplateName());
     }
 
     @Override
@@ -53,9 +57,7 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
             return Mono.empty();
         }
         String filename = context.file().filename();
-        log.info("[oneimg] upload called: file={}, policyName={}", filename,
-            context.policy() != null && context.policy().getMetadata() != null
-                ? context.policy().getMetadata().getName() : "unknown");
+        log.info("[oneimg] uploading: {}", filename);
 
         ConfigMap configMap = context.configMap();
 
@@ -64,17 +66,14 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
                 byte[] bytes = new byte[dataBuffer.readableByteCount()];
                 dataBuffer.read(bytes);
                 DataBufferUtils.release(dataBuffer);
-
-                log.info("[oneimg] fileBytes length: {}", bytes.length);
-
                 return doUpload(bytes, filename, configMap)
                     .map(result -> {
                         var attachment = toAttachment(result, filename, (long) bytes.length);
-                        log.info("[oneimg] upload SUCCESS: permalink={}", result.getUrl());
+                        log.info("[oneimg] uploaded: {} → {}", filename, result.getUrl());
                         return attachment;
                     });
             })
-            .doOnError(e -> log.error("[oneimg] upload pipeline error", e));
+            .doOnError(e -> log.error("[oneimg] upload failed: {}", e.getMessage(), e));
     }
 
     @Override
@@ -90,21 +89,66 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
         return Mono.just(context.attachment());
     }
 
+    /**
+     * 重写 getPermalink 以返回外部图床的完整 URL。
+     * Halo 处理用户头像时会调用此方法获取附件访问链接，
+     * 如果不重写，Halo 的默认逻辑无法解析外部 URL，导致头像无法显示。
+     */
+    @Override
+    public Mono<URI> getPermalink(Attachment attachment, Policy policy, ConfigMap configMap) {
+        if (!shouldHandle(policy)) {
+            return Mono.empty();
+        }
+        var permalink = attachment.getStatus() != null
+            ? attachment.getStatus().getPermalink() : null;
+        if (permalink != null && !permalink.isEmpty()) {
+            return Mono.just(URI.create(permalink));
+        }
+        var annotations = attachment.getMetadata() != null
+            ? attachment.getMetadata().getAnnotations() : null;
+        if (annotations != null) {
+            var externalLink = annotations.get(Constant.EXTERNAL_LINK_ANNO_KEY);
+            if (externalLink != null && !externalLink.isEmpty()) {
+                return Mono.just(URI.create(externalLink));
+            }
+        }
+        log.warn("[oneimg] getPermalink failed for attachment {}",
+            attachment.getMetadata() != null ? attachment.getMetadata().getName() : "unknown");
+        return Mono.empty();
+    }
+
+    /**
+     * 明确返回空缩略图 map，告诉 Halo 本插件不生成缩略图。
+     * 不覆盖此方法的默认行为是返回 Mono.empty()，
+     * 可能导致 Halo 在获取头像等场景下走错误的降级分支。
+     */
+    @Override
+    public Mono<Map<ThumbnailSize, URI>> getThumbnailLinks(Attachment attachment,
+                                                           Policy policy,
+                                                           ConfigMap configMap) {
+        if (!shouldHandle(policy)) {
+            return Mono.empty();
+        }
+        return Mono.just(Map.of());
+    }
+
+    @Override
+    public Mono<URI> getSharedURL(Attachment attachment, Policy policy,
+                                  ConfigMap configMap, Duration ttl) {
+        return getPermalink(attachment, policy, configMap);
+    }
+
     // ─── upload logic ────────────────────────────────────────────────
 
     private Mono<UploadResult> doUpload(byte[] fileBytes, String filename, ConfigMap cm) {
         var cfg = readConfig(cm);
-        log.info("[oneimg] config: apiUrl={}, bucketId={}, hasToken={}",
-            cfg.apiUrl, cfg.bucketId, cfg.token != null && !cfg.token.isEmpty());
+        String uploadUrl = cfg.apiUrl + "/api/upload/images";
 
         MultipartBodyBuilder bodyBuilder = new MultipartBodyBuilder();
         bodyBuilder.part("images[]", new ByteArrayResource(fileBytes) {
             @Override public String getFilename() { return filename; }
         }).contentType(MediaType.IMAGE_PNG);
         bodyBuilder.part("bucket_id", cfg.bucketId);
-
-        String uploadUrl = cfg.apiUrl + "/api/upload/images";
-        log.info("[oneimg] POST {}", uploadUrl);
 
         return webClient.post()
             .uri(uploadUrl)
@@ -114,8 +158,6 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
             .retrieve()
             .bodyToMono(String.class)
             .map(responseBody -> {
-                log.info("[oneimg] response bodyLength={}",
-                    responseBody != null ? responseBody.length() : 0);
                 if (responseBody == null) {
                     throw new RuntimeException("初春图床返回空响应");
                 }
@@ -170,7 +212,14 @@ public class OneImgAttachmentHandler implements AttachmentHandler {
     private Attachment toAttachment(UploadResult r, String filename, Long size) {
         var a = new Attachment();
         var metadata = new run.halo.app.extension.Metadata();
-        metadata.setGenerateName("attachment-");
+        // 使用明确的 UUID name 而非 generateName，与 S3/AliOSS 官方插件对齐
+        metadata.setName(UUID.randomUUID().toString());
+
+        // 设置外部链接注解，让 Halo 知道这是一个外部 URL（头像/主题等需要）
+        var annotations = new HashMap<String, String>();
+        annotations.put(Constant.EXTERNAL_LINK_ANNO_KEY, r.getUrl());
+        metadata.setAnnotations(annotations);
+
         a.setMetadata(metadata);
         var spec = new Attachment.AttachmentSpec();
         spec.setDisplayName(r.getName() != null ? r.getName() : filename);

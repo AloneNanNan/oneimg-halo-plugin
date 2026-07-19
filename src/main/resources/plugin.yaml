@@ -4,7 +4,7 @@ metadata:
   name: oneimg
 spec:
   enabled: true
-  version: 1.0.3
+  version: 1.0.4
   requires: ">=2.25.0"
   author:
     name: 楠南NanNan

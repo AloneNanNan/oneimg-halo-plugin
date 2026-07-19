@@ -32,6 +32,7 @@ import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import run.halo.app.core.extension.attachment.Attachment;
+import run.halo.app.core.extension.attachment.Constant;
 import run.halo.app.core.extension.attachment.Policy;
 import run.halo.app.extension.ConfigMap;
 import run.halo.app.extension.ListOptions;
@@ -257,7 +258,11 @@ public class OneImgSyncEndpoint {
                         try {
                             var att = new Attachment();
                             var m = new run.halo.app.extension.Metadata();
-                            m.setGenerateName("attachment-");
+                            m.setName(UUID.randomUUID().toString());
+                            // 设置外部链接注解，让 Halo 知道这是一个外部 URL
+                            var annotations = new HashMap<String, String>();
+                            annotations.put(Constant.EXTERNAL_LINK_ANNO_KEY, url);
+                            m.setAnnotations(annotations);
                             att.setMetadata(m);
                             var sp = new Attachment.AttachmentSpec();
                             sp.setDisplayName(name);
