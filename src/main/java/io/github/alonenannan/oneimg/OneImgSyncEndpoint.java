@@ -5,13 +5,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import static io.github.alonenannan.oneimg.OneImgUtils.validateApiUrl;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -24,8 +21,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.stereotype.Component;
+import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.server.RouterFunction;
 import org.springframework.web.reactive.function.server.RouterFunctions;
 import org.springframework.web.reactive.function.server.ServerResponse;
@@ -46,9 +45,7 @@ public class OneImgSyncEndpoint {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final long SESSION_TTL_MINUTES = 30;
     private static final int MAX_SESSIONS = 10;
-    private static final HttpClient HTTP = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(30))
-        .build();
+    private static final WebClient webClient = WebClient.builder().build();
 
     static {
         MAPPER.getFactory().setStreamReadConstraints(
@@ -188,37 +185,40 @@ public class OneImgSyncEndpoint {
             // 收集图床中所有图片 URL，用于反向清理
             Set<String> imageBedUrls = new HashSet<>();
 
-            var http = HTTP;
             try {
 
                 for (int page = 1; ; page++) {
                     // 检查是否已被标记为完成（异常情况）
                     if (status.done) break;
 
-                    HttpRequest req;
-                    HttpResponse<String> resp;
+                    String reqUrl = base + "/api/images?page=" + page
+                        + "&limit=50&sort_order=desc&order_by=created_at&role=admin";
+                    ResponseEntity<String> resp;
                     try {
-                        req = HttpRequest.newBuilder()
-                            .uri(URI.create(base + "/api/images?page=" + page
-                                + "&limit=50&sort_order=desc&order_by=created_at&role=admin"))
+                        resp = webClient.get()
+                            .uri(reqUrl)
                             .header("Authorization", "oneimg_token=" + token)
-                            .timeout(Duration.ofSeconds(30))
-                            .GET()
-                            .build();
-                        resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+                            .exchangeToMono(clientResponse -> clientResponse.toEntity(String.class))
+                            .block(Duration.ofSeconds(30));
+                        if (resp == null) {
+                            syncError = "请求超时（30s）";
+                            break;
+                        }
                     } catch (Exception e) {
-                        syncError = "请求失败: " + e.getMessage();
+                        log.error("同步请求图床 API 异常", e);
+                        syncError = "请求失败: "
+                            + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
                         break;
                     }
 
-                    if (resp.statusCode() != 200) {
-                        syncError = "HTTP " + resp.statusCode();
+                    if (resp.getStatusCode().value() != 200) {
+                        syncError = "HTTP " + resp.getStatusCode().value();
                         break;
                     }
 
                     JsonNode root;
                     try {
-                        root = MAPPER.readTree(resp.body());
+                        root = MAPPER.readTree(resp.getBody());
                     } catch (Exception e) {
                         syncError = "JSON 解析失败: " + e.getMessage();
                         break;
