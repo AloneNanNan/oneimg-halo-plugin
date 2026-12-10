@@ -192,8 +192,11 @@ public class OneImgSyncEndpoint {
                     // 检查是否已被标记为完成（异常情况）
                     if (status.done) break;
 
+                    // 不带 role 参数：API Token 的身份被服务端强制为普通用户，
+                    // 任何 role 值都会进入「总图库」模式并返回 400「仅管理员可查看总图库」；
+                    // 显式 scope=mine 固定为个人图库（Token 所属用户名下的图片）。
                     String reqUrl = base + "/api/images?page=" + page
-                        + "&limit=50&sort_order=desc&order_by=created_at&role=admin";
+                        + "&limit=50&sort_by=created_at&sort_order=desc&scope=mine";
                     ResponseEntity<String> resp;
                     try {
                         resp = webClient.get()
@@ -213,7 +216,8 @@ public class OneImgSyncEndpoint {
                     }
 
                     if (resp.getStatusCode().value() != 200) {
-                        syncError = "HTTP " + resp.getStatusCode().value();
+                        syncError = "HTTP " + resp.getStatusCode().value()
+                            + describeApiError(resp.getBody());
                         break;
                     }
 
@@ -266,8 +270,11 @@ public class OneImgSyncEndpoint {
                             att.setMetadata(m);
                             var sp = new Attachment.AttachmentSpec();
                             sp.setDisplayName(name);
-                            sp.setMediaType(img.has("mime_type")
-                                ? img.get("mime_type").asText() : "image/png");
+                            // 图片列表接口返回的 MIME 字段是驼峰 mimeType（上传接口才是 mime_type）
+                            sp.setMediaType(img.hasNonNull("mimeType")
+                                ? img.get("mimeType").asText()
+                                : img.hasNonNull("mime_type")
+                                    ? img.get("mime_type").asText() : "image/png");
                             sp.setSize(img.has("file_size")
                                 ? img.get("file_size").asLong() : 0L);
                             sp.setPolicyName(policyName);
@@ -406,6 +413,23 @@ public class OneImgSyncEndpoint {
         buf.append(line);
         status.log = buf.toString();
         status.lastAccess = System.currentTimeMillis();
+    }
+
+    /** 从错误响应体中提取可读原因（统一信封 {code,message}） */
+    private static String describeApiError(String body) {
+        if (body == null || body.isBlank()) {
+            return "";
+        }
+        try {
+            JsonNode root = MAPPER.readTree(body);
+            if (root.hasNonNull("message")) {
+                String msg = root.get("message").asText();
+                return msg.isBlank() ? "" : "（" + msg + "）";
+            }
+        } catch (Exception ignored) {
+            // 非 JSON 响应，退回原文
+        }
+        return body.length() > 200 ? "（" + body.substring(0, 200) + "...）" : "（" + body + "）";
     }
 
     /** 惰性清理超过 TTL 的过期会话 */
