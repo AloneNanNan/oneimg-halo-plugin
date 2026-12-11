@@ -19,9 +19,14 @@ repositories {
 dependencies {
     implementation platform('run.halo.tools.platform:plugin:2.25.0')
     compileOnly 'run.halo.app:api'
+    // 测试既要编译也要运行到主代码用到的 Halo API 类型（如 MediaType、AttachmentHandler），
+    // 而 testCompileOnly 默认不继承 compileOnly，缺失会在加载测试类时 NoClassDefFoundError
+    testImplementation 'run.halo.app:api'
 
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'io.projectreactor:reactor-test'
+    // Gradle 9 不再自动提供 launcher，缺失会导致「Failed to load JUnit Platform」
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
 java {
@@ -31,6 +36,11 @@ java {
 tasks.withType(JavaCompile).configureEach {
     options.encoding = "UTF-8"
     options.release = 21
+}
+
+// Gradle 9 不再默认使用 JUnit Platform，不声明会导致 test 任务发现不到任何用例
+tasks.named('test') {
+    useJUnitPlatform()
 }
 
 task buildFrontend(type: Exec) {

@@ -58,7 +58,8 @@ const errorMsg = ref('');
 const logEl = ref<HTMLElement>();
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
-const FAIL_KEYWORDS = ['HTTP 40', 'HTTP 50', '请求失败', '内部错误', '同步终止', '业务错误', 'JSON 解析失败', '获取现有附件失败'];
+// 「失败 — 」是后端所有致命错误的统一前缀（单张图片失败用的是「失败:」），据此判定整体失败
+const FAIL_KEYWORDS = ['失败 — ', 'HTTP 40', 'HTTP 50', '请求失败', '内部错误', '同步终止', '业务错误', 'JSON 解析失败', '获取现有附件失败'];
 
 function isFailed(log: string): boolean {
   return FAIL_KEYWORDS.some(kw => log.includes(kw));
@@ -100,7 +101,8 @@ async function startSync() {
     const data = await resp.json();
     const sessionId = data.sessionId;
     if (!sessionId) {
-      logs.value = '无法获取同步会话 ID，请检查存储策略配置是否正确。';
+      // 后端在「未配置策略 / 已有同步在跑」等情况下用 200 + error 返回，原因要直接展示出来
+      errorMsg.value = data.error || '无法获取同步会话 ID，请检查存储策略配置是否正确。';
       syncing.value = false;
       done.value = true;
       failed.value = true;
@@ -112,8 +114,14 @@ async function startSync() {
         const logResp = await fetch(
           `/apis/oneimg.halo.run/v1alpha1/sync/logs?sessionId=${encodeURIComponent(sessionId)}`,
         );
-        if (!logResp.ok) { logs.value += `\n[轮询失败] HTTP ${logResp.status}`; return; }
+        if (!logResp.ok) {
+          // 覆盖而不是追加：每秒失败都往日志区写一行，挂一晚会撑出几万行
+          errorMsg.value = `获取同步日志失败（HTTP ${logResp.status}），将自动重试`;
+          return;
+        }
         const logData = await logResp.json();
+        // 轮询期间 errorMsg 只可能来自上一次轮询失败，取到数据说明已恢复，撤掉提示
+        errorMsg.value = '';
         logs.value = (logData.log as string) || '';
         await nextTick();
         if (logEl.value) logEl.value.scrollTop = logEl.value.scrollHeight;
@@ -121,10 +129,18 @@ async function startSync() {
           cleanup();
           syncing.value = false;
           done.value = true;
-          failed.value = isFailed(logs.value);
+          if (logData.error) {
+            // 会话过期等情况下后端只给 error，不给失败日志
+            errorMsg.value = String(logData.error);
+            failed.value = true;
+          } else {
+            failed.value = isFailed(logs.value);
+          }
         }
       } catch (e) {
-        if (!done.value) logs.value += `\n[网络错误] ${e instanceof Error ? e.message : String(e)}`;
+        if (!done.value) {
+          errorMsg.value = `获取同步日志失败：${e instanceof Error ? e.message : String(e)}，将自动重试`;
+        }
       }
     }, 1000);
   } catch (e) {
