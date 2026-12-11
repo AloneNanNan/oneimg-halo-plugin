@@ -27,9 +27,6 @@ spec:
         - $formkit: text
           name: bucketId
           label: 存储桶 ID
-          help: 初春图床中目标存储桶的 ID，默认为 1
+          help: 初春图床中目标存储桶的 ID（默认存储桶为 1）
+          value: "1"
           validation: required
-        - $formkit: text
-          name: tagId
-          label: 标签 ID（可选）
-          help: 上传图片时自动添加的标签 ID，留空则不添加标签
