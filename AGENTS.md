@@ -44,6 +44,8 @@
 - `ui/` — 控制台前端工程：`src/index.ts`（`definePlugin` + `plugin:self:tabs:create` 注册「同步」标签页）、`src/SyncView.vue`（同步 UI 与轮询）
 - `ui/dist/`、`ui/node_modules/` — 产物与依赖，**当前都在 git 跟踪范围内**（见「6. 常见坑」）
 - `screenshot/` — README 用图
+- `.github/workflows/` — `ci.yaml`（构建并发布 Release）、`cd.yaml`（同步应用商店），说明见 `.github/workflows.md`
+- `scripts/check-version-bump.mjs` — CI 用的版本检测与两处版本一致性校验
 
 ## 3. 注释规范
 
@@ -158,6 +160,17 @@ Halo 把插件自定义 API 默认判给超级管理员，除非显式提供 `ro
 5. **图床像素上限不可调**：用户传 30MP 原图必然失败，这不是插件缺陷；文案里要提示「请缩小后再上传」，不要试图在服务端放宽。
 6. **不要写死图片 MIME**：任何改动都必须保持「声明 MIME = 实际字节」。
 7. **WebP 无 JDK ImageIO 解码器**：`readImageDimensions()` 对 WebP 返回 null，预检会自动跳过尺寸项，这是预期行为。
-8. **无单元测试是现状**（`test NO-SOURCE`），也没有 CI 工作流；验证靠 `./gradlew clean build` + 真机冒烟（上传、超限提示、同步、删除）。
+8. **单元测试只覆盖纯函数**（地址校验、图片格式识别、限制解析、URL 归一化），上传与同步仍靠真机冒烟（上传、超限提示、同步、删除）；`./gradlew build` 会连带跑测试，测试不过则构建失败。
 9. **不要输出 Token**：日志与异常文案里不得出现 token 原文。
 10. **改完必须整包替换**：控制台产物文件名固定为 `main.js` / `style.css`，但内容变化后仍需替换整个插件 JAR 并强刷浏览器缓存（Cmd/Ctrl + Shift + R）。
+
+## 7. 发布流程
+
+版本号是唯一的发版开关：把 `plugin.yaml` 的 `spec.version` 与 `build.gradle` 的 `version` 同时提升并推送到 `main`，CI 自动构建、打 tag、发 GitHub Release，CD 再把包同步到 Halo 应用商店。细节见 [`.github/workflows.md`](./.github/workflows.md)。
+
+- 两处版本号必须相同，`scripts/check-version-bump.mjs` 会校验；不一致时 CI 直接失败，不会产出「文件名与清单版本对不上」的包
+- tag 固定为 `v<version>`；同名 tag 已指向别的提交时失败（版本号不可复用，已发布的版本不重发）
+- 产物只有 JAR，`plugin.yaml`、`console/*`、`logo.png` 都在包内，不单独上传
+- 手动触发 `ci.yaml` 只能重新发布**当前**版本，它不会修改仓库版本号；发新版本必须走「改版本号 → push」
+- 首次上架前若只想发 Release 不上架，把 `sync-halo` 设为 `false`（向 Release 说明注入 `skip-halo-sync` 标记，CD 见到即跳过）
+- 日常 push 若未提升版本则不做构建校验，改动是否可编译以本地 `./gradlew build` 为准

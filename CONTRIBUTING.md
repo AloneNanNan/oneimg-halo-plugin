@@ -52,7 +52,7 @@ pnpm --dir ui install
 
 ## 提交前自检
 
-仓库**没有 CI 工作流**，请在本地完成验证：
+CI 只在**版本号提升**时构建发布，日常提交不会做编译校验（流程见 [`.github/workflows.md`](./.github/workflows.md)），所以下面两步必须在本地完成：
 
 ```bash
 ./gradlew clean build     # 后端编译 + 控制台 UI 构建 + 打包，必须通过
