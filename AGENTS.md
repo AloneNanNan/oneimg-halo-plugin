@@ -87,10 +87,10 @@
 
 1. `extensions/policy-template.yaml` 的表单项（`group: default`）
 2. 后端解析处：`OneImgAttachmentHandler.readConfig()` 与 `OneImgSyncEndpoint.startSync()`
-3. 使用处：上传请求参数（`images[]` / `bucket_id` / `tags`）或同步请求
+3. 使用处：上传请求参数（`images[]` / `bucket_id`）或同步请求
 4. `README.md` 的配置项表格
 
-现状注意：表单里的 **`tagId` 尚未接线**（后端不读取，上传也未带 `tags`）；图床批量上传接口的 `tags` 是 JSON 数组字符串，接入时两处同时改。
+现状注意：表单里的 **`tagId` 已移除**（后端从未读取过该字段）。图床的上传接口**没有** `tags` 参数，标签只能在图片上传成功后另调 `POST /api/images/tag`（`{id, tags: <单个 int>}`）或 `POST /api/images/tags`（`image_ids[]` + `tag_id`）补录；若要恢复标签能力，按这个顺序接线，并处理「图片已上传、标签没打上」的半成功状态。
 
 ### 5.2 图床 API 契约（服务端 v4 起更严格）
 
@@ -100,9 +100,11 @@ Base URL 取配置的 `apiUrl`（去掉尾部 `/`），并经 `validateApiUrl()`
 
 | 用途 | 请求 | 关键点 |
 | --- | --- | --- |
-| 上传 | `POST {base}/api/upload/images`，multipart | 文件字段 `images[]`（服务端另兼容 `file` / `file[]` / `files[]` / `images`）、`bucket_id`；响应 `data.files[]`，单文件项含 `success` / `url` / `filename` / `file_size` / `mime_type` / `error_code` |
-| 列表 | `GET {base}/api/images?page=&limit=&sort_by=&sort_order=&scope=` | `limit` 上限 100（超限回落 20）；`sort_by` 仅 `created_at` / `file_size` / `filename`；列表项 MIME 键是 **`mimeType`**（上传响应才是 `mime_type`） |
-| 限制 | `GET {base}/api/uploadConfig` | `max_file_size` / `max_image_pixels` / `max_image_dimension` / `allowed_types`；按 `apiUrl+token` 缓存 5 分钟 |
+| 上传 | `POST {base}/api/upload/images`，multipart | 文件字段 `images[]`（服务端另兼容 `file` / `file[]` / `files[]` / `images`）、`bucket_id`；响应 `data.files[]`，单文件项含 `success` / `message` / `error_code` / `url` / `filename` / `file_size` / `mime_type` / `width` / `height` |
+| 列表 | `GET {base}/api/images?page=&limit=&sort_by=&sort_order=&scope=` | `limit` 上限 100（超限回落 20）；`sort_by` 仅 `created_at` / `file_size` / `filename`；返回 `data.total` / `data.total_pages` 必须用于判断翻页结束；列表项 MIME 键是 **`mimeType`**（上传响应才是 `mime_type`） |
+| 限制 | `GET {base}/api/uploadConfig` | `max_file_size` / `max_image_pixels` / `max_image_dimension` / `allowed_types`（另有 `max_upload_files` / `default_bucket` / `buckets[]` / `tags[]`）；按 `apiUrl+token` 缓存 5 分钟，**四个限制字段全缺时不缓存** |
+
+> 官方文档 <https://www.tr0.cn/oneimgapi/> 与实现有出入：文档写上传字段 `file[]`、认证头 `Bearer <token>`、排序参数 `order_by`，且没有 `scope` 与 `uploadConfig` 的限制字段。实测（2026-12，图床 v4+）当前的 `images[]` + `Authorization: oneimg_token=` + `scope=mine&sort_by=created_at` 都被服务端接受（上传成功返回 webp URL，列表请求返回 200）。**改这三处写法前必须先在同一实例上复测**，否则可能让已部署站点整体传图或同步失败。
 
 三条硬约束：
 
@@ -143,7 +145,9 @@ Halo 的 `Exceptions.createErrorResponse` 对 `ErrorResponse`（含 `ResponseSta
 
 ### 5.6 权限
 
-两个同步接口只校验「已登录」（`ReactiveSecurityContextHolder`，未登录返回 401），仓库内没有 `role-templates.yaml`，因此除登录外没有额外权限码；控制台「同步」标签页由 `plugin:self:tabs:create` 注册在插件详情页，不涉及菜单与 RBAC 配置。新增后台能力时需要同时补权限模板与前端判断，别只做一半。
+Halo 把插件自定义 API 默认判给超级管理员，除非显式提供 `role-templates.yaml`。本仓库没有任何权限模板，所以两个同步接口实际只有超管能调用——实测普通账号 `POST /sync/start` 返回 403。代码里的 `ReactiveSecurityContextHolder` 校验只为在安全链放行时给出 401 文案，**不是权限边界**，别把它当成防越权手段。
+
+控制台「同步」标签页由 `plugin:self:tabs:create` 注册在插件详情页，插件详情页本身只对管理员开放，因此不涉及菜单与 RBAC 配置。若将来要把同步开放给编辑等角色，必须同时补 `extensions/roleTemplate*.yaml`（含 `ui-permissions`）与前端按钮的权限判断，别只做一半。
 
 ## 6. 常见坑
 
