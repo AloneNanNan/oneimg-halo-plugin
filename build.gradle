@@ -1,7 +1,7 @@
 plugins {
     id 'java'
-    id "io.freefair.lombok" version "9.2.0"
-    id "run.halo.plugin.devtools" version "0.6.2"
+    id "io.freefair.lombok" version "9.8.3"
+    id "run.halo.plugin.devtools" version "0.9.0"
 }
 
 group = 'io.github.alonenannan.oneimg'
@@ -17,7 +17,7 @@ repositories {
 }
 
 dependencies {
-    implementation platform('run.halo.tools.platform:plugin:2.25.0')
+    implementation platform('run.halo.tools.platform:plugin:2.27.4')
     compileOnly 'run.halo.app:api'
     // 测试既要编译也要运行到主代码用到的 Halo API 类型（如 MediaType、AttachmentHandler），
     // 而 testCompileOnly 默认不继承 compileOnly，缺失会在加载测试类时 NoClassDefFoundError
